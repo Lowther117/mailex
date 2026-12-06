@@ -38,8 +38,8 @@ files you open are only ever read; not a byte of them is changed.
 | `python mailex.py` | Any platform, if you already have Python 3.9+ with tkinter and the requirements installed (`pip install -r requirements.txt`; `tkinterdnd2` is optional - without it everything works except drag and drop). |
 | `Mailex selftest` | Builds synthetic mailboxes in every supported format, reads them back, exports every output format, indexes and searches them, then writes `mailex-selftest.txt`. The build scripts run this and refuse to claim success if anything fails. |
 
-The repository is deliberately flat - no Windows/Mac subfolders. The extension
-already says which operating system a file is for.
+There are no separate Windows and Mac folders: the extension already says
+which operating system a file is for.
 
 **First build on a clean machine takes a few minutes** (Python, Homebrew,
 wheels, PyInstaller). After that it is about a minute. Watch
