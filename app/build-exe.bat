@@ -38,12 +38,15 @@ if errorlevel 1 goto :fail
 if errorlevel 1 goto :fail
 REM  Optional: PyMuPDF reads complex PDFs better for the content index. No wheel
 REM  for this Python is not an error - the built-in PDF reader takes over.
-REM  PyMuPDF 2.0 installs pymupdf-layout INSIDE the pymupdf package folder, so a
-REM  plain downgrade leaves it there for --collect-all to sweep up - and loaded
-REM  with its onnxruntime the build dies with an access violation. Clear it first.
+REM  PyMuPDF 2 asks pip for onnxruntime and a layout add-on Mailex never uses -
+REM  and with those loaded the build dies with an access violation. So it is
+REM  installed on its own (--no-deps) after clearing what an earlier build left,
+REM  and the layout models that ship inside the pymupdf folder (50 MB) are
+REM  removed so --collect-all cannot sweep them up.
 set "PDF_EXTRA="
 "%VPY%" -m pip uninstall -y pymupdf pymupdf-layout pymupdf4llm onnxruntime networkx >> "%LOG%" 2>&1
-"%VPY%" -m pip install --only-binary :all: -r "%~dp0requirements-optional.txt" >> "%LOG%" 2>&1
+"%VPY%" -m pip install --only-binary :all: --no-deps -r "%~dp0requirements-optional.txt" >> "%LOG%" 2>&1
+"%VPY%" -c "import importlib.util as u, os, shutil; s = u.find_spec('pymupdf'); s and shutil.rmtree(os.path.join(os.path.dirname(s.origin), 'layout'), ignore_errors=True)" >> "%LOG%" 2>&1
 "%VPY%" -c "import pymupdf" >> "%LOG%" 2>&1
 if errorlevel 1 (
   echo       PyMuPDF has no wheel for this Python - PDFs will use the built-in reader.

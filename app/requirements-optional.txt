@@ -1,5 +1,7 @@
 # Optional. Better text extraction from complex PDFs for the content index.
 # The build and run scripts try it and carry on without it when there is no wheel.
-# <2: PyMuPDF 2.0 drags in pymupdf-layout / pymupdf4llm / onnxruntime (hundreds of
-# MB of AI layout models Mailex never uses) and crashes PyInstaller's dependency scan.
-pymupdf>=1.24,<2
+# Install with --no-deps (the scripts do): PyMuPDF 2 lists pymupdf-layout /
+# pymupdf4llm / onnxruntime as requirements (hundreds of MB of AI layout models
+# Mailex never uses, and they crashed PyInstaller's dependency scan). Reading
+# PDF text needs none of them.
+pymupdf>=1.24,<3

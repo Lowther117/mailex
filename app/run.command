@@ -25,6 +25,6 @@ if [ ! -x "$VENV/bin/python" ]; then
   "$VENV/bin/python" -m pip install --upgrade pip >/dev/null
   "$VENV/bin/python" -m pip install --only-binary :all: -r requirements.txt || { rm -rf "$VENV"; read -r; exit 1; }
   # optional, better PDF text for the index; fine if there is no wheel
-  "$VENV/bin/python" -m pip install --only-binary :all: -r requirements-optional.txt >/dev/null 2>&1 || true
+  "$VENV/bin/python" -m pip install --only-binary :all: --no-deps -r requirements-optional.txt >/dev/null 2>&1 || true
 fi
 exec "$VENV/bin/python" mailex.py "$@"

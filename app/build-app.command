@@ -101,12 +101,15 @@ echo "[3/7] Installing dependencies (wheels only, no compiling)..."
 "$VPY" -m pip install --only-binary :all: "pyinstaller>=6.11,<7" || die "PyInstaller would not install."
 # Optional: PyMuPDF reads complex PDFs better for the content index. No wheel for
 # this Python is not an error - the built-in PDF reader takes over.
-# PyMuPDF 2.0 installs pymupdf-layout INSIDE the pymupdf package folder, so a
-# plain downgrade leaves it there for --collect-all to sweep up. Clear it first.
+# PyMuPDF 2 asks pip for onnxruntime and a layout add-on Mailex never uses, so
+# it is installed on its own (--no-deps) after clearing what an earlier build
+# left, and the layout models that ship inside the pymupdf folder (50 MB) are
+# removed so --collect-all cannot sweep them up.
 PDF_EXTRA=""
 "$VPY" -m pip uninstall -y pymupdf pymupdf-layout pymupdf4llm onnxruntime networkx >/dev/null 2>&1 || true
-if "$VPY" -m pip install --only-binary :all: -r "$HERE/requirements-optional.txt" >/dev/null 2>&1 \
+if "$VPY" -m pip install --only-binary :all: --no-deps -r "$HERE/requirements-optional.txt" >/dev/null 2>&1 \
    && "$VPY" -c "import pymupdf" >/dev/null 2>&1; then
+  "$VPY" -c "import importlib.util as u, os, shutil; s = u.find_spec('pymupdf'); s and shutil.rmtree(os.path.join(os.path.dirname(s.origin), 'layout'), ignore_errors=True)"
   echo "      PyMuPDF installed (better PDF text for the index)."
   PDF_EXTRA="--collect-all pymupdf --hidden-import fitz"
 else

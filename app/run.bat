@@ -18,7 +18,7 @@ if errorlevel 1 ( echo Could not create the environment. & goto :setupfail )
 "%VENV%\Scripts\python.exe" -m pip install --only-binary :all: -r "%~dp0requirements.txt"
 if errorlevel 1 goto :setupfail
 REM  optional, better PDF text for the index; fine if there is no wheel
-"%VENV%\Scripts\python.exe" -m pip install --only-binary :all: -r "%~dp0requirements-optional.txt" >nul 2>&1
+"%VENV%\Scripts\python.exe" -m pip install --only-binary :all: --no-deps -r "%~dp0requirements-optional.txt" >nul 2>&1
 
 :run
 start "" "%VENV%\Scripts\pythonw.exe" "%~dp0mailex.py" %*
