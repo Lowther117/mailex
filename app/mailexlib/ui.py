@@ -14,18 +14,90 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import contacts as _contacts
-from . import dnd, theme
+from . import aiassist, dnd, theme
 from .export import FORMATS, ExportOptions, ExportResult, Exporter, eml_bytes, human_size, local, sanitize
 from .filters import ATT_TYPE_LABELS, ATT_TYPES, RowFilter, parse_date_bound, parse_extensions
 from .indexer import Hit, Indexer, Resolver, default_db_path
 from .message import Folder, Message, MessageRow, PSTFile
-from .paths import APP, VERSION, default_save_dir, downloads_dir, load_settings, save_settings
+from .paths import APP, VERSION, ai_path, default_save_dir, downloads_dir, load_settings, save_settings
 from .sources import FILE_TYPES, MailSource, find_sources, open_found, open_source
 
 _HIDE_FOLDERS = {"IPM_SUBTREE"}  # shown flattened - their children matter, they do not
 _OPEN_HINT = "Open a mailbox to begin - PST, OST, MBOX, Thunderbird, Apple Mail, Maildir, EML or MSG."
 BODY_CACHE_CHARS = 65536            # of body text kept per message for "search bodies too"
 BODY_CACHE_BUDGET = 64_000_000      # total characters (roughly 64-256 MB of RAM) before later bodies are kept short (8 KB)
+
+AI_SYSTEM = """You are helping someone find things out from e-mail messages taken from a mailbox they hold. Each message \
+is given with its sender, recipients, date and subject, then its text. Replies usually quote earlier messages \
+underneath: treat quoted text as written by its original author on its original date, not by the person quoting \
+it, and do not count the same words twice. Dates are local time as shown; keep them exactly. Names of attachments \
+are listed but their contents are not included. When you report what someone wrote, quote the key words exactly \
+and give the date and the subject line so the message can be found."""
+AI_PRESETS = [
+    ("Who said what, and when",
+     "Set out who said what and when across these messages, as a dated list, earliest first. For each entry give the "
+     "date and time, who wrote it and to whom, and what they said, quoting the key words exactly. Give an earlier "
+     "message that only appears as a quotation its own entry, marked as quoted. Then note anything that seems to be "
+     "missing from the run, such as a reply that is referred to but is not here."),
+    ("Summarise",
+     "Summarise these messages: what they are about, how things stand at the end, what was agreed or decided and by "
+     "whom, and what is still outstanding or unanswered."),
+    ("Commitments and deadlines",
+     "List every commitment, request and deadline in these messages, one per line: who - what - by when - the date "
+     "and subject of the message it is in. Write 'not stated' where the person or the date was not given."),
+]
+
+
+def _ai_parts(rows: List[MessageRow]) -> Tuple[List[Tuple[str, str]], List[str], str]:
+    """The messages for the Ask window: (label, text) for each one read,
+    oldest first so a thread reads in order; the labels of those left out;
+    and a note about any that would not open. Messages are taken in the
+    order listed, and reading stops at the first one that will not fit in
+    what one request holds - the rest are not opened, only named.
+    Runs on a worker thread."""
+    room = int(aiassist.MAX_SEND_TOKENS * aiassist.CHARS_PER_TOKEN) - 2000
+    read: List[Tuple[object, str, str]] = []
+    left: List[str] = []
+    unread = 0
+    full = False
+    for n, row in enumerate(rows):
+        d = local(row.date)
+        when = d.strftime("%d %b %Y %H:%M") if d else "undated"
+        label = f"{when} | {row.sender or 'unknown sender'} | {row.subject or '(no subject)'}"
+        if full:
+            left.append(label)
+            continue
+        try:
+            msg = row.open()
+            names = [a.filename for a in msg.attachments() if a.filename and not (a.hidden or a.is_inline)]
+            lines = [f"From: {msg.sender or row.sender}", f"To: {msg.display_to or row.to or ''}"]
+            if msg.display_cc:
+                lines.append(f"Cc: {msg.display_cc}")
+            md = local(msg.date or row.date)
+            lines.append(f"Date: {md.strftime('%A %d %B %Y %H:%M') if md else 'not known'}")
+            lines.append(f"Subject: {msg.subject or row.subject or '(no subject)'}")
+            lines.append(f"Folder: {row.folder.path_str}")
+            if names:
+                lines.append("Attachments (names only): " + ", ".join(names[:30]))
+            body = "\n".join(ln.rstrip() for ln in (msg.best_text() or "").splitlines())
+            while "\n\n\n" in body:
+                body = body.replace("\n\n\n", "\n\n")
+            text = "\n".join(lines) + "\n\n" + body.strip()
+        except Exception as exc:  # noqa: BLE001
+            unread += 1
+            text = f"(this message could not be opened: {exc})"
+        need = len(text) + len(label) + 40
+        if need > room and read:
+            full = True
+            left.append(label)
+            continue
+        read.append((d, label, text))     # one message too long on its own still goes: the window cuts it and says so
+        room -= need
+        if room <= 0:
+            full = True
+    read.sort(key=lambda r: (r[0] is None, r[0].timestamp() if r[0] else 0.0))
+    note = f"{unread} message{'s' if unread != 1 else ''} could not be opened and went as a one-line note." if unread else ""
+    return [(label, text) for _d, label, text in read], left, note
 
 
 class App(ttk.Frame):
@@ -48,6 +120,8 @@ class App(ttk.Frame):
         self.current_message: Optional[Message] = None
         self.busy_jobs = 0
         self.menus: List[tk.Menu] = []
+        self.ai_on = aiassist.enabled(ai_path())     # off: no AI button or menu entry exists
+        self.ai_btn: Optional[ttk.Button] = None
         self.include_sub = tk.BooleanVar(value=bool(self.settings.get("include_subfolders", False)))
         self.only_mail = tk.BooleanVar(value=bool(self.settings.get("only_mail", False)))
         self.search_var = tk.StringVar()
@@ -176,6 +250,10 @@ class App(ttk.Frame):
         f.add_command(label="Default save folder…", command=self.choose_save_dir)
         f.add_command(label="Reset save folder to Downloads", command=self.reset_save_dir)
         f.add_separator()
+        if self.ai_on:
+            f.add_command(label="Ask AI about the selected messages…", command=self.ask_ai)
+        f.add_command(label="Optional AI…", command=self.ai_settings)
+        f.add_separator()
         f.add_command(label="Quit", accelerator="Ctrl+Q", command=self._on_close)
         m.add_cascade(label="File", menu=f)
         e = tk.Menu(m, tearoff=0)
@@ -251,7 +329,9 @@ class App(ttk.Frame):
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=12, pady=2)
         ttk.Button(bar, text="Export selected…", command=lambda: self.export_dialog("selected")).pack(side="left")
         ttk.Button(bar, text="Export folder…", command=lambda: self.export_dialog("folder")).pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="Export everything…", command=lambda: self.export_dialog("all")).pack(side="left", padx=(6, 0))
+        self.btn_export_all = ttk.Button(bar, text="Export everything…", command=lambda: self.export_dialog("all"))
+        self.btn_export_all.pack(side="left", padx=(6, 0))
+        self._ai_button()
         self.theme_btn = ttk.Button(bar, text=theme.short_label(theme.next_theme(self.theme_name)), width=9, command=self.toggle_theme)
         self.theme_btn.pack(side="right")
         ttk.Checkbutton(bar, text="Subfolders", variable=self.include_sub, command=self._refresh_list).pack(side="right", padx=(0, 12))
@@ -1303,6 +1383,58 @@ class App(ttk.Frame):
             _open_path(res.out_dir)
 
     # ----------------------------------------------------------- settings
+    # ------------------------------------------------------ the optional AI
+    def _ai_button(self):
+        """The Ask AI button exists only while the AI is switched on."""
+        if self.ai_on and self.ai_btn is None:
+            self.ai_btn = ttk.Button(self.bar, text="Ask AI…", command=self.ask_ai)
+            self.ai_btn.pack(side="left", padx=(6, 0), after=self.btn_export_all)
+        elif not self.ai_on and self.ai_btn is not None:
+            self.ai_btn.destroy()
+            self.ai_btn = None
+
+    def ai_settings(self):
+        aiassist.open_settings(self.root, APP, ai_path(), self.c, on_change=self._ai_changed)
+
+    def _ai_changed(self, on: bool):
+        self.ai_on = bool(on)
+        old = list(self.menus)
+        self._build_menu()
+        for menu in old:                      # the menus just replaced, or they linger unseen
+            try:
+                menu.destroy()
+            except tk.TclError:
+                pass
+        self._recolour()
+        self._ai_button()
+        self.status_msg("The AI is switched on: Ask AI is on the toolbar." if on else "The AI is switched off.")
+
+    def ask_ai(self):
+        """Ask about the selected messages, or every listed one when none is
+        selected. They are read here; nothing is sent until a button is
+        pressed in the window that opens."""
+        if not self.ai_on:
+            return
+        if not self.files:
+            messagebox.showinfo(APP, "Open a mailbox first.")
+            return
+        rows, desc = self._rows_for_scope("selected")
+        if not rows:
+            messagebox.showinfo(APP, "There are no messages listed to ask about.")
+            return
+
+        def done(res):
+            if isinstance(res, BaseException):
+                messagebox.showerror(APP, f"Could not read the messages:\n{res}")
+                return
+            parts, left, note = res
+            self.status_msg(f"Read {desc} for the AI window. Nothing has been sent.")
+            aiassist.AskWindow(self.root, APP, ai_path(), self.c, f"Ask AI - {desc}", parts, "messages",
+                               AI_SYSTEM, AI_PRESETS, save_dir=lambda: default_save_dir(self.settings),
+                               save_name="Mailex - answer", note=note, ui_font=self.ui, left_out=left)
+
+        self._run_bg(lambda: _ai_parts(rows), done, f"Reading {desc}…")
+
     def choose_save_dir(self):
         path = filedialog.askdirectory(title="Default save folder", initialdir=default_save_dir(self.settings))
         if not path:
@@ -1708,7 +1840,8 @@ class App(ttk.Frame):
                             "EMLX and Outlook MSG files - and exports messages as EML, MBOX, PDF, HTML, plain text "
                             "or just the attachments, one at a time or thousands at once.\n\nThe PST/OST and MSG "
                             "readers were written from Microsoft's published specifications; no Outlook, MAPI or "
-                            "compiled library is involved.\n\nEverything runs on this computer. Nothing is uploaded anywhere.")
+                            "compiled library is involved.\n\nEverything runs on this computer. Nothing is uploaded anywhere, unless "
+                            "you switch on the optional AI and press a button in its window.")
 
     def show_guide(self):
         win = tk.Toplevel(self.root)
@@ -1793,6 +1926,16 @@ GUIDE = [
     ("What cannot be read", "Attachments that were links to files on the original computer have no content in the "
                             "PST. Password-protected PSTs open fine (the password only guards Outlook's UI), but "
                             "files using Windows EFS-style encryption cannot be read without the original key."),
+    ("The optional AI", "Off unless you switch it on under File > Optional AI, and while it is off there is no AI "
+                        "button or menu anywhere. On, Ask AI on the toolbar takes the selected messages (or every "
+                        "listed one when none is selected) and answers questions about them: who said what and when, "
+                        "a summary, commitments and deadlines, or anything you type. So narrow the list first, with "
+                        "the search box, the index or the filters. It is the one thing in Mailex that can send text "
+                        "off this computer - to Anthropic under your own API key, or to a model running on this "
+                        "computer if you choose that - and only when you press a button in its window, which shows "
+                        "where the text is going, how much there is, what it will roughly cost and the text itself. "
+                        "Attachments are not sent, only their names. More messages than fit in one request are left "
+                        "out and the window says how many."),
     ("Where files go", "Exports go to your Downloads folder unless you choose another location in the export "
                        "dialog, or set a default under File > Default save folder."),
 ]

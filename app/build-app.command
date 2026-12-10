@@ -115,6 +115,14 @@ if "$VPY" -m pip install --only-binary :all: --no-deps -r "$HERE/requirements-op
 else
   echo "      PyMuPDF has no wheel for this Python - PDFs will use the built-in reader."
 fi
+# Anthropic's library, for the optional AI (off unless switched on in the app).
+# Without it the app is unchanged except that the Claude option says it is missing.
+AI_FLAGS=""
+if "$VPY" -m pip install --only-binary :all: "anthropic>=2,<3" >/dev/null 2>&1; then
+  AI_FLAGS="--collect-all anthropic"
+else
+  echo "      (anthropic did not install - the optional AI's Claude option will be off)"
+fi
 
 echo "[4/7] Checking the code before packaging..."
 "$VPY" -c "import sys; sys.path.insert(0,'.'); import mailexlib.ui, mailexlib.export, mailexlib.pdfout, mailexlib.indexer; print('      imports ok')" \
@@ -136,6 +144,7 @@ rm -rf "$HERE/build" "$HERE/dist"
   --hidden-import sqlite3 \
   --exclude-module pytest \
   $PDF_EXTRA \
+  $AI_FLAGS \
   "$HERE/mailex_app.py" || die "PyInstaller failed - see the log above."
 [ -d "$HERE/dist/Mailex.app" ] || die "dist/Mailex.app was not produced."
 

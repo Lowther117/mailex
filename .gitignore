@@ -12,6 +12,7 @@ build-mac-log.txt
 mailex-selftest.txt
 mailex-crash.log
 mailex-settings.json
+mailex-ai.json
 
 # python
 __pycache__/

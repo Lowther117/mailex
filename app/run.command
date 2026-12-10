@@ -27,4 +27,10 @@ if [ ! -x "$VENV/bin/python" ]; then
   # optional, better PDF text for the index; fine if there is no wheel
   "$VENV/bin/python" -m pip install --only-binary :all: --no-deps -r requirements-optional.txt >/dev/null 2>&1 || true
 fi
+# Anthropic's library, for the optional AI: tried once, and the app is the same without it.
+if [ ! -e "$VENV/.anthropic-tried" ]; then
+  "$VENV/bin/python" -m pip install --only-binary :all: "anthropic>=2,<3" >/dev/null 2>&1 \
+    || echo "(anthropic did not install - the optional AI's Claude option will be off; everything else works)"
+  touch "$VENV/.anthropic-tried"
+fi
 exec "$VENV/bin/python" mailex.py "$@"

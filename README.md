@@ -23,7 +23,9 @@ onwards) and the 4K-page OST format that Outlook 2013 and later use for cached
 Exchange mailboxes - and both "encryption" modes Outlook can apply.
 
 Everything runs on your own machine. Nothing is uploaded anywhere, and the
-files you open are only ever read; not a byte of them is changed.
+files you open are only ever read; not a byte of them is changed. The one
+exception is the [optional AI](#the-optional-ai), which is off unless you
+switch it on.
 
 ---
 
@@ -176,6 +178,57 @@ else, or set a default under *File > Default save folder*.
   whose data is still in the file - and adds them as a pseudo-folder you can
   export from.
 - Ctrl+D cycles the theme: Phosphor glass (the default, same look as the website) → Phosphor purple → Dark → Light.
+
+### The optional AI
+
+Off by default, and while it is off there is no AI button or menu anywhere in
+the window: the only trace is *File > Optional AI…*, which is where you switch
+it on. Mailex does everything else without it and without a connection.
+
+Switched on, an **Ask AI…** button appears beside the export buttons (and the
+same thing in the File menu). Select the messages you want to ask about - a
+thread, a search result, a whole folder - and press it; with nothing selected
+it takes every message listed. Its window offers **Who said what, and when**,
+**Summarise** and **Commitments and deadlines**, or you type your own
+question, and follow-up questions carry on the same conversation. Answers name
+the sender and date of the messages they rest on, and can be copied or saved
+as a text file.
+
+- **What is sent:** for each message its sender, recipients, date, subject,
+  folder, the names of its attachments and the body text, oldest first, plus
+  your question. Attachment contents are not sent. Nothing goes until you
+  press a button in that window; *Show the text that goes* shows exactly what
+  will be sent, and the window says where it is going and roughly what it will
+  cost first.
+- **Where it goes:** to Anthropic's Claude under your own API key (from
+  console.anthropic.com; there is no free tier, so it costs a little per use),
+  or to a model running on this computer through
+  [Ollama](https://ollama.com), in which case nothing leaves the machine and
+  it costs nothing.
+- **The key** is kept in `mailex-ai.json` beside the other settings, readable
+  only by you, and is never part of the app or this repository. Switching the
+  AI off keeps the key but removes the button.
+- **Limits:** one request holds about 300,000 tokens, which is several hundred
+  ordinary messages. Messages are taken in the order listed until that is
+  full; the window then says how many were left out, so narrow the selection
+  rather than trust an answer about mail it never saw. It is a question about
+  the messages you chose, not a search of the whole archive: find them first
+  with the search or the content index, then ask.
+- **Cost:** a hundred ordinary messages is roughly 30,000 to 60,000 tokens.
+  Opus 5.5 is the default (about $4 in, $20 out per million tokens when this
+  was written, 10 December 2026); Haiku 5.5 is the cheap one, Fable 5.2 the
+  dearest. Follow-up questions about the same messages cost far less than the
+  first.
+- The answer is a draft. Check anything that matters against the messages.
+
+Mail is other people's words as well as yours. Sending it to an outside
+service is your decision and your responsibility; the local model option is
+there for mail that should not leave the machine.
+
+The Claude route needs the `anthropic` package, which the run and build
+scripts try to install; if it is missing the settings window says so and the
+rest of the app is unaffected. A standalone build is about 27 MB larger for
+it.
 
 ### The content index
 
@@ -371,6 +424,7 @@ attachment in them opens and exports.
 | `mailexlib/export.py` | EML, MBOX, HTML, text and attachment exporters; the bulk runner |
 | `mailexlib/pdfout.py` | PDF rendering (ReportLab) |
 | `mailexlib/ui.py` | The window |
+| `mailexlib/aiassist.py` | The optional AI: settings, the request and the Ask window (same file as Verbatim and findex) |
 | `mailexlib/theme.py` | Shared house theme - Phosphor purple, Dark and Light (identical across all of my apps) |
 | `mailexlib/paths.py` | App folder, settings, default save folder |
 | `mailexlib/synth.py` | Test-only PST and compound-file writers |

@@ -21,6 +21,11 @@ REM  optional, better PDF text for the index; fine if there is no wheel
 "%VENV%\Scripts\python.exe" -m pip install --only-binary :all: --no-deps -r "%~dp0requirements-optional.txt" >nul 2>&1
 
 :run
+REM  Anthropic's library, for the optional AI: tried once, and the program is the same without it.
+if exist "%VENV%\.anthropic-tried" goto :go
+"%VENV%\Scripts\python.exe" -m pip install --only-binary :all: "anthropic>=2,<3" >nul 2>&1
+type nul > "%VENV%\.anthropic-tried"
+:go
 start "" "%VENV%\Scripts\pythonw.exe" "%~dp0mailex.py" %*
 exit /b 0
 

@@ -54,6 +54,16 @@ if errorlevel 1 (
   echo       PyMuPDF installed ^(better PDF text for the index^).
   set "PDF_EXTRA=--collect-all pymupdf --hidden-import fitz"
 )
+REM  Anthropic's library, for the optional AI (off unless switched on in the
+REM  program). Without it the Claude option says it is missing; nothing else changes.
+set "AI_FLAGS="
+"%VPY%" -m pip install --only-binary :all: "anthropic>=2,<3" >> "%LOG%" 2>&1
+if errorlevel 1 goto :noai
+set "AI_FLAGS=--collect-all anthropic"
+goto :aidone
+:noai
+echo       anthropic did not install - the optional AI's Claude option will be off.
+:aidone
 
 echo [4/6] Checking the code before packaging...
 REM  The working directory is already this folder, so '.' is the source tree.
@@ -78,6 +88,7 @@ if exist "%~dp0dist" rmdir /s /q "%~dp0dist"
   --hidden-import sqlite3 ^
   --exclude-module pytest ^
   %PDF_EXTRA% ^
+  %AI_FLAGS% ^
   "%~dp0mailex_app.py" >> "%LOG%" 2>&1
 if errorlevel 1 goto :fail
 if not exist "%~dp0dist\Mailex.exe" goto :fail
