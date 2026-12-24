@@ -944,6 +944,12 @@ class Indexer:
     def message_text(self, hit_id: int) -> Optional[sqlite3.Row]:
         return self._conn().execute("SELECT * FROM texts WHERE id=?", (hit_id,)).fetchone()
 
+    @_with_db
+    def date_span(self) -> Tuple[Optional[float], Optional[float]]:
+        """The earliest and latest message dates in the index."""
+        r = self._conn().execute("SELECT MIN(ts), MAX(ts) FROM messages WHERE ts IS NOT NULL AND ts > 0").fetchone()
+        return (r[0], r[1]) if r else (None, None)
+
 
 def _pick_snippet(r: sqlite3.Row) -> Tuple[str, str]:
     """Which field carried the match, and a readable snippet with [brackets]."""

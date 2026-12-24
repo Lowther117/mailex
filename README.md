@@ -194,6 +194,10 @@ question, and follow-up questions carry on the same conversation. Answers name
 the sender and date of the messages they rest on, and can be copied or saved
 as a text file.
 
+A second button, **Find by question…** (Ctrl+K), is for when you know what a
+message said but not where it is: see
+[Find a message by describing it](#find-a-message-by-describing-it) below.
+
 - **What is sent:** for each message its sender, recipients, date, subject,
   folder, the names of its attachments and the body text, oldest first, plus
   your question. Attachment contents are not sent. Nothing goes until you
@@ -204,10 +208,19 @@ as a text file.
   console.anthropic.com; there is no free tier, so it costs a little per use),
   or to a model running on this computer through
   [Ollama](https://ollama.com), in which case nothing leaves the machine and
-  it costs nothing. Ollama uses the graphics processor where there is one
-  and the processor where there is not. Leave the model name empty and the
-  pulled model that suits this computer's memory is used (the settings
-  window suggests one to pull: `gemma3:4b` on 8 GB). Ollama's own default
+  it costs nothing. **Set up the local model for me…** in the settings window
+  does the lot: it finds Ollama, downloads and installs it if it is missing
+  (Ollama's own installer, from its release page on GitHub, checked before it
+  is run: Apple's notarisation check on a Mac, the installer's signature on
+  Windows; no administrator password), starts it, and downloads the model
+  that suits this computer's memory (`gemma3:4b`, about 3.3 GB, on 8 GB;
+  `gemma3:12b` from 14 GB; `gemma3:27b` from 28 GB). It lists what it is about
+  to download and asks first. Ollama itself is about 0.25 GB on a Mac (macOS
+  14 or newer) and about 2.1 GB on Windows (10 22H2 or newer). After that
+  Mailex starts Ollama by itself whenever it is needed and is not running.
+  Ollama uses the graphics processor where there is one and the processor
+  where there is not. Leave the model name empty and the model that suits
+  this computer's memory is used. Ollama's own default
   reads only a few thousand tokens and quietly drops the rest, so each
   request asks for as much as the text needs, up to 8,192 tokens on an
   8 GB computer (16,384 under 24 GB, 32,768 above); the Ask window says
@@ -236,6 +249,68 @@ The Claude route needs the `anthropic` package, which the run and build
 scripts try to install; if it is missing the settings window says so and the
 rest of the app is unaffected. A standalone build is about 27 MB larger for
 it.
+
+### Find a message by describing it
+
+Part of the optional AI, so the button only exists while that is switched on.
+**Find by question…** (Ctrl+K, or *File > Find a message by describing it…*)
+takes a description in ordinary words - *the email giving me a pay rise*,
+*the one from Sam about the office move last spring* - and looks for it in
+everything that has been indexed, not just the folder on screen.
+
+A mailbox is far too big to hand to a model, and there is no need to. It
+works in three steps, and only the first and last involve the model:
+
+1. The model is given **the question alone** and turns it into search words:
+   the wording the sender probably used, with synonyms (*pay rise, salary
+   increase, pay award, uplift, with effect from*), plus who it was from and
+   roughly when if you said so.
+2. Those words are run against the [content index](#the-content-index) on
+   this computer, and the index's own ranking picks the likely messages:
+   first those matching a whole term and the person or dates you gave, then
+   the terms alone, then any single word.
+3. The model is shown a **short excerpt** of each likely message - date,
+   sender, subject and a few lines from around the matching words (600
+   characters each for Claude, 400 for a local model) - and says which is the
+   one and why.
+
+The window lists what the model picked, with its reason, above the other
+candidates, so a wrong answer still leaves the index's best guesses to look
+through. Select one to read its text with the search words marked; **Open in
+the main window** lists it there to read in full, save or export; **Look
+further** shows the model the next batch if the first did not hold it; **What
+was sent** shows both requests word for word.
+
+- **How much is sent:** two small requests a question, whatever the size of
+  the mailbox. The first look sends only the messages that matched properly
+  (at least 8, at most 30); a full batch of 30 is about 9,000 tokens, roughly
+  5 US cents on Opus 5.5 and a fraction of a cent on Haiku 5.5 at list
+  prices. The rest of the mailbox never leaves the index. With a local model
+  nothing leaves the computer and it costs nothing, and the batch is sized to
+  what this computer's memory lets the model read.
+- **It needs the index.** Only indexed mail is searched; the window says if
+  an open mailbox is not fully indexed and offers to index it.
+- **It is keyword search with a model at each end, not mind-reading.** If the
+  message used none of the words the model guessed, it will not be found:
+  describe it differently, or add who sent it or when. Scanned attachments are
+  not read. A small local model picks worse than Claude and is slow on a
+  computer with no graphics processor to speak of.
+- From the command line: `mailex ask "the email giving me a pay rise"`.
+
+### Outlook's own mailbox files (Windows)
+
+*File > Open Outlook's own mailbox files on this computer* looks in the places
+classic Outlook keeps them (`%LOCALAPPDATA%\Microsoft\Outlook` and
+`Documents\Outlook Files`) and opens what it finds. Three things it cannot
+get round:
+
+- **Outlook must be closed.** While it runs it holds its `.ost` open so that
+  nothing else can read or copy it. Mailex says so and names the files.
+- **The new Outlook for Windows has no such file.** Only classic Outlook
+  keeps an `.ost`. Switch back to classic, let it sync, then close it.
+- **The file holds what Outlook was told to keep offline**, by default the
+  last year of mail. Older mail is only there if *Account Settings > Change >
+  Download email for the past* is set to *All* and it has finished syncing.
 
 ### The content index
 
@@ -326,7 +401,10 @@ text (which means opening every message, so it is slower); `--attachment-type`
 opens the messages that have attachments to look at their names, and with
 `-f attachments` also limits which files are saved. `stats` prints the same
 tables the window shows and opens the messages with attachments for their
-counts and sizes unless `--quick` is given. `index` and `find` use the same
+counts and sizes unless `--quick` is given. `ask "QUESTION"` is Find by
+question from the terminal; it uses the optional AI as set in the window, so
+that has to be switched on there first, and `--show-sent` prints what went to
+the model. `index` and `find` use the same
 index file as the window (or `--db` names another), so an index built
 overnight on a server with `Mailex index /mail/*.pst` is what the window
 searches in the morning, and `Mailex find 'from:bob att:invoice after:2024'
@@ -431,7 +509,9 @@ attachment in them opens and exports.
 | `mailexlib/export.py` | EML, MBOX, HTML, text and attachment exporters; the bulk runner |
 | `mailexlib/pdfout.py` | PDF rendering (ReportLab) |
 | `mailexlib/ui.py` | The window |
-| `mailexlib/aiassist.py` | The optional AI: settings, the request and the Ask window (same file as Verbatim and findex) |
+| `mailexlib/aiassist.py` | The optional AI: settings, the request, the Ask window and the local model set-up (same file as Verbatim and findex) |
+| `mailexlib/askmail.py` | Find by question: the question as search words, the index search, the excerpts, the verdict |
+| `mailexlib/askwin.py` | The Find by question window |
 | `mailexlib/theme.py` | Shared house theme - Phosphor purple, Dark and Light (identical across all of my apps) |
 | `mailexlib/paths.py` | App folder, settings, default save folder |
 | `mailexlib/synth.py` | Test-only PST and compound-file writers |

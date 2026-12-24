@@ -20,7 +20,7 @@ from .filters import ATT_TYPE_LABELS, ATT_TYPES, RowFilter, parse_date_bound, pa
 from .indexer import Hit, Indexer, Resolver, default_db_path
 from .message import Folder, Message, MessageRow, PSTFile
 from .paths import APP, VERSION, ai_path, default_save_dir, downloads_dir, load_settings, save_settings
-from .sources import FILE_TYPES, MailSource, find_sources, open_found, open_source
+from .sources import FILE_TYPES, MailSource, find_sources, open_found, open_source, outlook_data_files
 
 _HIDE_FOLDERS = {"IPM_SUBTREE"}  # shown flattened - their children matter, they do not
 _OPEN_HINT = "Open a mailbox to begin - PST, OST, MBOX, Thunderbird, Apple Mail, Maildir, EML or MSG."
@@ -122,6 +122,8 @@ class App(ttk.Frame):
         self.menus: List[tk.Menu] = []
         self.ai_on = aiassist.enabled(ai_path())     # off: no AI button or menu entry exists
         self.ai_btn: Optional[ttk.Button] = None
+        self.find_btn: Optional[ttk.Button] = None
+        self._find_win = None
         self.include_sub = tk.BooleanVar(value=bool(self.settings.get("include_subfolders", False)))
         self.only_mail = tk.BooleanVar(value=bool(self.settings.get("only_mail", False)))
         self.search_var = tk.StringVar()
@@ -244,6 +246,8 @@ class App(ttk.Frame):
         f = tk.Menu(m, tearoff=0)
         f.add_command(label="Open mailbox files…", accelerator="Ctrl+O", command=self.open_files)
         f.add_command(label="Open a folder (PSTs, MBOX files, Maildir, EML / MSG files…)…", command=self.open_folder)
+        if sys.platform.startswith("win"):
+            f.add_command(label="Open Outlook's own mailbox files on this computer", command=self.open_outlook_files)
         f.add_command(label="Close selected file", command=self.close_selected_file)
         f.add_command(label="Close all", command=self.close_all)
         f.add_separator()
@@ -251,6 +255,7 @@ class App(ttk.Frame):
         f.add_command(label="Reset save folder to Downloads", command=self.reset_save_dir)
         f.add_separator()
         if self.ai_on:
+            f.add_command(label="Find a message by describing it…", accelerator="Ctrl+K", command=self.find_by_question)
             f.add_command(label="Ask AI about the selected messages…", command=self.ask_ai)
         f.add_command(label="Optional AI…", command=self.ai_settings)
         f.add_separator()
@@ -310,6 +315,7 @@ class App(ttk.Frame):
             self.root.bind(f"<{mod}-d>", lambda _e: self.toggle_theme())
             self.root.bind(f"<{mod}-Shift-I>", lambda _e: self.index_now())
             self.root.bind(f"<{mod}-Shift-F>", lambda _e: self._toggle_index_mode())
+            self.root.bind(f"<{mod}-k>", lambda _e: self.find_by_question())     # does nothing while the AI is off
         if sys.platform == "darwin":
             try:
                 self.root.createcommand("tk::mac::Quit", self._on_close)
@@ -1385,13 +1391,19 @@ class App(ttk.Frame):
     # ----------------------------------------------------------- settings
     # ------------------------------------------------------ the optional AI
     def _ai_button(self):
-        """The Ask AI button exists only while the AI is switched on."""
+        """The two AI buttons exist only while the AI is switched on."""
         if self.ai_on and self.ai_btn is None:
+            self.find_btn = ttk.Button(self.bar, text="Find by question…", command=self.find_by_question)
+            self.find_btn.pack(side="left", padx=(6, 0), after=self.btn_export_all)
             self.ai_btn = ttk.Button(self.bar, text="Ask AI…", command=self.ask_ai)
-            self.ai_btn.pack(side="left", padx=(6, 0), after=self.btn_export_all)
+            self.ai_btn.pack(side="left", padx=(6, 0), after=self.find_btn)
         elif not self.ai_on and self.ai_btn is not None:
             self.ai_btn.destroy()
             self.ai_btn = None
+            if self.find_btn is not None:
+                self.find_btn.destroy()
+                self.find_btn = None
+            self._close_find_window()
 
     def ai_settings(self):
         aiassist.open_settings(self.root, APP, ai_path(), self.c, on_change=self._ai_changed)
@@ -1407,7 +1419,128 @@ class App(ttk.Frame):
                 pass
         self._recolour()
         self._ai_button()
-        self.status_msg("The AI is switched on: Ask AI is on the toolbar." if on else "The AI is switched off.")
+        self.status_msg("The AI is switched on: Find by question and Ask AI are on the toolbar." if on
+                        else "The AI is switched off.")
+
+    # ------------------------------------------- find a message by describing it
+    def _close_find_window(self):
+        w, self._find_win = self._find_win, None
+        if w is not None and not w.closed:
+            w.close()
+
+    def find_by_question(self):
+        """Describe a message in plain words; the index finds the likely ones
+        and the model says which it is. Needs the content index."""
+        if not self.ai_on:
+            return
+        if self._find_win is not None and not self._find_win.closed:
+            self._find_win.win.lift()
+            self._find_win.q.focus_set()
+            return
+        ix = self._get_indexer()
+        if ix is None:
+            return
+        files = list(self.files)
+
+        def work():
+            return ix.stats(), [f.name for f in files if not ix.is_current(f.path)]
+
+        def done(res):
+            if isinstance(res, BaseException):
+                messagebox.showerror(APP, f"The index could not be read: {res}")
+                return
+            st, stale = res
+            if not st["messages"]:
+                if self.files:
+                    if messagebox.askyesno(APP, "Finding a message by describing it works from the content index, and "
+                                                "nothing has been indexed yet.\n\nIndex the open mailboxes now? Every "
+                                                "message is read once, with its attachments, so this takes a while for "
+                                                "a large file. Then choose Find by question again."):
+                        self.index_now()
+                else:
+                    messagebox.showinfo(APP, "Finding a message by describing it works from the content index, and "
+                                             "nothing has been indexed yet. Open a mailbox, use Index > Index the open "
+                                             "mailboxes now, then choose Find by question again.")
+                return
+            from . import askwin
+            self._find_win = askwin.FindWindow(self.root, APP, ai_path(), self.c, ix, self.show_found, ui_font=self.ui,
+                                               stale=stale, on_index=self.index_now)
+
+        self._run_bg(work, done)
+
+    def show_found(self, hits: List[Hit], first: Optional[Hit] = None, question: str = ""):
+        """List these index hits in the main window (opening their mailboxes
+        if need be) and select one, so it can be read in full and exported."""
+        if not hits:
+            return
+        self.index_var.set(True)
+        self._index_mode_changed()
+        if self._search_job:
+            self.after_cancel(self._search_job)
+            self._search_job = None
+        self._index_token += 1
+        token = self._index_token
+        self._list_token += 1
+        resolver = self._resolver
+        resolver.opened.update({os.path.abspath(f.path): f for f in self.files})
+
+        def work():
+            pairs = resolver.rows_for(hits)
+            fresh = list(resolver.auto_opened)
+            for src in fresh:
+                _count_folders(src)
+                resolver.adopt(src)
+            return pairs, fresh
+
+        def done(res):
+            if token != self._index_token or not self.index_var.get():
+                return
+            if isinstance(res, BaseException):
+                self.status_msg(f"Could not open the messages: {res}", "Bad.TLabel")
+                return
+            pairs, fresh = res
+            for src in fresh:
+                if not any(f is src for f in self.files):
+                    self.files.append(src)
+                    self._add_file_to_tree(src)
+            rows = [r for _h, r in pairs]
+            self._hit_of_row = {id(r): h for h, r in pairs}
+            self.current_rows = rows
+            missing = len(hits) - len(pairs)
+            note = f"  Found for: {question}" if question else ""
+            if missing:
+                bad = sorted({os.path.basename(p) for p in resolver.errors})
+                note += f"  {missing} could not be opened" + ((": " + ", ".join(bad[:4])) if bad
+                                                              else " (no longer in the mailbox file; index it again)")
+            self._index_note = note
+            self._show_rows(rows)
+            want = next((r for h, r in pairs if first is not None and h.id == first.id), rows[0] if rows else None)
+            iid = self._iid_of_row.get(id(want)) if want is not None else None
+            if iid and self.list.exists(iid):
+                self.list.selection_set(iid)
+                self.list.see(iid)
+            self.root.lift()
+
+        self._run_bg(work, done, "Opening the found messages…")
+
+    # ------------------------------------------------ Outlook's own files
+    def open_outlook_files(self):
+        """Windows: open the OST / PST files Outlook keeps for this user."""
+        found, locked = outlook_data_files()
+        if not found and not locked:
+            messagebox.showinfo(APP, "No Outlook data files were found in the usual places for this user.\n\n"
+                                     "Classic Outlook keeps an .ost (or .pst) file per account. The new Outlook for "
+                                     "Windows and Outlook on the web keep no such file: switch back to classic Outlook "
+                                     "and let it finish syncing, or export the mailbox to a PST, then try again.")
+            return
+        if locked:
+            names = "\n".join(os.path.basename(p) for p in locked[:8])
+            messagebox.showwarning(APP, "Outlook has these open, so they cannot be read yet:\n\n" + names + "\n\n"
+                                        "Close Outlook completely (File > Exit, and check it has gone from the icons by "
+                                        "the clock), then choose this again. Mailex only reads the file; it never changes it."
+                                        + ("\n\nThe others will be opened now." if found else ""))
+        if found:
+            self.open_paths(found)
 
     def ask_ai(self):
         """Ask about the selected messages, or every listed one when none is
@@ -1869,7 +2002,9 @@ GUIDE = [
                       ".mbox packages), a Maildir (cur/new/tmp), or a tree of loose .eml / .msg / .emlx files whose "
                       "directories become the folders - and opens all of it. That is the bulk route. You can also drop "
                       "a mailbox file or folder onto the window. Files are only ever read; nothing in them is changed. "
-                      "An OST still in use by Outlook may refuse to open until Outlook is closed."),
+                      "An OST still in use by Outlook may refuse to open until Outlook is closed. On Windows, File > Open "
+                      "Outlook's own mailbox files finds them for you; the new Outlook keeps no such file, and classic "
+                      "Outlook's holds only the mail it was told to keep offline (a year by default)."),
     ("Browsing", "The left pane lists each file's folders with message counts. Click a folder to list its messages; "
                  "tick Subfolders to include everything beneath it. Click a column heading to sort. A single click "
                  "previews the message; the attachments row lets you save any one of them. Contacts preview as a "
@@ -1935,7 +2070,20 @@ GUIDE = [
                         "computer if you choose that - and only when you press a button in its window, which shows "
                         "where the text is going, how much there is, what it will roughly cost and the text itself. "
                         "Attachments are not sent, only their names. More messages than fit in one request are left "
-                        "out and the window says how many."),
+                        "out and the window says how many. For a model on this computer, 'Set up the local model for "
+                        "me' in the settings installs and starts Ollama and downloads a model of the right size, after "
+                        "listing what it will download and asking."),
+    ("Find by question", "Also part of the optional AI. Find by question on the toolbar (Ctrl+K) takes a description in "
+                         "ordinary words - 'the email giving me a pay rise' - and looks through everything in the "
+                         "content index. The model is first given the question alone and turns it into search words, "
+                         "synonyms included. The index is searched for those on this computer. Then the model is shown "
+                         "a few lines from each of the likeliest messages (30 at most) and says which is the one and "
+                         "why. So a question costs a few thousand tokens however big the mailbox is, and the rest of "
+                         "the mailbox is never sent. What the model picked is listed first, the other candidates under "
+                         "it. 'Open in the main window' lists a message there to read in full or export, 'Look further' "
+                         "shows the model the next batch, and 'What was sent' shows both requests word for word. Only "
+                         "indexed mail is searched, and a message that uses none of the words the model guessed will "
+                         "not be found: describe it another way, or say who sent it or when."),
     ("Where files go", "Exports go to your Downloads folder unless you choose another location in the export "
                        "dialog, or set a default under File > Default save folder."),
 ]

@@ -221,6 +221,70 @@ def run(verbose: bool = True, extra_files: Optional[List[str]] = None) -> int:
     return 0 if not failed else 1
 
 
+def _check_ask(record, ix):
+    """Find by question, with a stand-in for the model: the plan, the index
+    search, what is sent, the verdict, and the fall-backs when the model's
+    reply is not what was asked for."""
+    import json as _json
+    from . import aiassist, askmail
+    sent = []
+
+    def model(plan_reply, verdict):
+        def ask(cfg, system, context, turns, on_text=None, cancel=None):
+            sent.append((context, turns[-1][1]))
+            if not context:
+                return {"text": plan_reply, "model": "stand-in", "note": "", "usage": {"input": 300, "output": 60}}
+            if verdict == "pick":
+                n = [int(b.split("]")[0]) for b in context.split("=== [")[1:] if "Attachments galore" in b.split("\n")[0]]
+                return {"text": "```json\n" + _json.dumps({"matches": [{"n": n[0], "why": "It has the zebra."}]}) + "\n```",
+                        "model": "stand-in", "note": "", "usage": {"input": 900, "output": 40}}
+            return {"text": verdict, "model": "stand-in", "note": "", "usage": None}
+        return ask
+
+    cfg = dict(aiassist.DEFAULTS, ai_enabled=True, ai_provider="claude", ai_model="claude-haiku-5-5")
+    good_plan = _json.dumps({"terms": ["zebra", "striped horse", "stripes", "the", "find"], "from": "carol", "to": "", "after": "2024",
+                             "before": "", "attachment": True})
+    out = askmail.Finder(cfg, ix, ask=model("<think>hmm</think>Here you go: " + good_plan, "pick")).find(
+        "which email had the zebra in an attachment?")
+    picks = out.picks
+    ok = (out.plan.from_model and out.plan.terms == ["zebra", "striped horse", "stripes"] and out.plan.sender == "carol"
+          and out.plan.after == "2024" and out.plan.has_att and len(picks) == 1 and picks[0].hit.subject == "Attachments galore"
+          and picks[0].why == "It has the zebra." and out.items[0] is picks[0] and len(sent) == 2
+          and "[from an attachment]" in sent[1][0] and "zebra" in sent[1][0].lower() and len(sent[1][0]) < 9000
+          and len(out.sent) == 2 and "stand-in" in out.model and out.usage["input"] == 1200)
+    record("find by question: plan, index search, excerpts, verdict", ok,
+           f"{out.plan.describe()} -> {[f.hit.subject for f in picks]}; sent {[len(c) for c, _q in sent]} chars")
+    # the model's replies are rubbish: the question's own words are searched and the index's ranking stands
+    sent.clear()
+    out2 = askmail.Finder(cfg, ix, ask=model("I cannot help with that.", "No idea, sorry.")).find("Find the email about a giraffe please")
+    ok2 = (not out2.plan.from_model and out2.plan.terms == ["giraffe"] and not out2.picks and out2.items
+           and out2.items[0].hit.subject == "Attachments galore" and len(out2.notes) == 2)
+    record("find by question: falls back when the model's replies cannot be read", ok2, " | ".join(out2.notes)[:160])
+    # nothing in the index matches: the second request is never made
+    sent.clear()
+    out3 = askmail.Finder(cfg, ix, ask=model(_json.dumps({"terms": ["xylophone quartz"]}), "pick")).find("the xylophone one")
+    record("find by question: no candidates means nothing more is sent", not out3.items and len(sent) == 1 and out3.notes,
+           " | ".join(out3.notes)[:120])
+    words = askmail.question_words("Can you find the email giving me a pay rise?")
+    win = askmail.best_window("x " * 400 + "Your salary will increase from April. " + "y " * 400, ["salary", "increase"], 120)
+    v1 = askmail.parse_verdict('{"matches": [{"n": 2, "why": "a"}, {"n": 99}, {"n": "1"}, {"n": 2}]}', 5)
+    v2 = askmail.parse_verdict("I think [3] and maybe [1].", 5)
+    q = askmail.build_query(askmail.Plan(terms=["pay rise", "uplift", "hr"], sender="sam jones", after="2024-03", has_att=True))
+    ok4 = (words == ["pay", "rise"] and "salary will increase" in win and len(win) <= 125
+           and v1 == ([(2, "a"), (1, "")], True) and v2 == ([(3, ""), (1, "")], False)
+           and q.positive == ['(("pay rise"* OR NEAR("pay" "rise", 6)) OR "uplift"* OR "hr")', '{sender}: ("sam"* AND "jones"*)']
+           and q.after is not None and q.has_att is True and askmail.batch_shape(cfg) == askmail.CLAUDE_BATCH
+           and askmail.batch_shape(dict(cfg, ai_provider="local"))[0] >= 5)
+    record("find by question: question words, excerpt window, verdict and query parsing", ok4, f"{words} | {win[:60]} | {q.positive}")
+    st = {"need_install": True, "need_pull": True, "running": False, "model": "gemma3:4b"}
+    plan = aiassist.setup_plan(st)
+    record("local model set-up: the plan names both downloads, and nothing when all is there",
+           "Download Ollama" in plan and "gemma3:4b" in plan and plan.count("\n\n") == 1
+           and aiassist.setup_plan(dict(st, need_install=False, need_pull=False, running=True)) == ""
+           and aiassist.is_this_computer("http://localhost:11434") and not aiassist.is_this_computer("http://10.0.0.5:11434")
+           and aiassist._has_model(["gemma3:4b", "x:latest"], "x"), plan[:70])
+
+
 class _FakeRow:
     """Just enough of a listing row for the filter checks."""
 
@@ -1057,6 +1121,7 @@ def _check_sources(record, tmp: str, mailbox_def):
     r5 = ix.index_source(rich_src)
     record("index cancel leaves a resumable partial", r4.cancelled and r4.added == 0 and r5.added == 1 and ix.is_current(rich_path),
            f"{r4.summary} | {r5.summary}")
+    _check_ask(record, ix)
     n_removed = ix.remove_source(pst_path)
     gone = ix.prune_missing()
     record("index remove / prune", n_removed == n_all and gone == [] and ix.stats()["sources"] == len(srcs_all),

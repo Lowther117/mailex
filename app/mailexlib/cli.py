@@ -19,6 +19,7 @@ USAGE = f"""{APP} {VERSION} - open any mailbox, export it any way
   mailex info SOURCE...                   print what kind of mailbox it is
   mailex index SOURCE... [options]        add mailboxes to the content index (bodies and attachments)
   mailex find QUERY [options]             search the content index; optionally export the hits
+  mailex ask QUESTION [options]           describe a message in plain words and have the optional AI find it in the index
   mailex selftest [FILE ...]              build synthetic mailboxes in every format, read and export them
 
 SOURCE is a file - Outlook .pst / .ost, an .mbox, a single .eml / .emlx / .msg -
@@ -66,6 +67,11 @@ find options:
   --json                print the hits as JSON
   --export DIR          export the hits to DIR (opens the mailboxes they came from)
   -f, --format FMT      with --export: eml (default), mbox, pdf, html, txt, attachments, vcf
+
+ask options (the optional AI must be switched on in the window first: File > Optional AI):
+  --db FILE             the index file
+  --more N              if nothing is picked, show the model up to N further batches of candidates
+  --show-sent           print exactly what was sent to the model
 
 query syntax (the same in the window):
   invoice 2023          every word, in any field        "exact phrase"
@@ -434,6 +440,59 @@ def cmd_find(argv: List[str]) -> int:
         ix.close()
 
 
+def cmd_ask(argv: List[str]) -> int:
+    """Find a message by describing it. Uses the optional AI exactly as the
+    window does, so it only works once that is switched on there."""
+    ap = argparse.ArgumentParser(prog="mailex ask", add_help=True)
+    ap.add_argument("question", nargs="+")
+    ap.add_argument("--db", default="")
+    ap.add_argument("--more", type=int, default=0)
+    ap.add_argument("--show-sent", action="store_true")
+    a = ap.parse_args(argv)
+    from . import aiassist, askmail
+    from .paths import ai_path
+    cfg = aiassist.load(ai_path())
+    ok, why = aiassist.ready(cfg)
+    if not ok:
+        print(f"{why} Switch it on in the window: File > Optional AI.", file=sys.stderr)
+        return 2
+    ix = _indexer(a.db)
+    try:
+        if not ix.stats()["messages"]:
+            print("The index is empty: run 'mailex index SOURCE' first.", file=sys.stderr)
+            return 2
+        print(aiassist.destination(cfg)[0])
+        finder = askmail.Finder(cfg, ix)
+        try:
+            out = finder.find(" ".join(a.question), stage=lambda t: print(t, file=sys.stderr))
+            for _ in range(max(0, a.more)):
+                if not out.more or out.picks:
+                    break
+                out = finder.further(stage=lambda t: print(t, file=sys.stderr))
+        except aiassist.AIError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if out.plan.terms:
+            print(out.plan.describe())
+        for note in out.notes:
+            print(note)
+        shown = out.picks or out.items[:10]
+        print(f"{len(out.picks)} picked by the model" if out.picks else "Nothing picked; the best keyword matches are:")
+        for f in shown:
+            h = f.hit
+            print(f"  {askmail.when(h.ts)}  {(h.sender or h.sender_email)[:28]:28}  {h.subject[:60]}")
+            print(f"              {h.source_name} / {h.folder}")
+            print(f"              {f.why or f.text[:160]}")
+        if out.spent():
+            print(out.spent())
+        if a.show_sent:
+            for title, text in out.sent:
+                print(f"\n--- {title} ---\n{text}")
+        return 0 if out.picks else 1
+    finally:
+        ix.close()
+
+
 def main(argv: List[str]) -> int:
     if argv and argv[0].lower() in ("-h", "--help", "help"):
         print(USAGE)
@@ -453,6 +512,8 @@ def main(argv: List[str]) -> int:
         return cmd_index(argv[1:])
     if argv and argv[0].lower() in ("find", "search"):
         return cmd_find(argv[1:])
+    if argv and argv[0].lower() == "ask":
+        return cmd_ask(argv[1:])
     if argv and argv[0].lower() in ("-v", "--version", "version"):
         print(f"{APP} {VERSION}")
         return 0

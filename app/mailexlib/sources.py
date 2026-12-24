@@ -1470,3 +1470,34 @@ def open_found(kind: str, path: str) -> MailSource:
     if kind == "files":
         return FilesSource(path)
     return open_source(path)
+
+
+def outlook_data_files() -> Tuple[List[str], List[str]]:
+    """Windows: the OST / PST files classic Outlook keeps for this user, as
+    (readable, locked). Locked means Outlook has the file open - it holds its
+    data files exclusively while it runs, so they can only be read once it
+    is closed. Empty on other systems: Outlook for Mac keeps no such file."""
+    import glob
+    home = os.path.expanduser("~")
+    local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+    places = [os.path.join(local, "Microsoft", "Outlook"), os.path.join(home, "Documents", "Outlook Files")]
+    for d in sorted(glob.glob(os.path.join(home, "OneDrive*"))):
+        places.append(os.path.join(d, "Documents", "Outlook Files"))
+    seen, found, locked = set(), [], []
+    for d in places:
+        for pattern in ("*.ost", "*.pst"):
+            for p in sorted(glob.glob(os.path.join(d, pattern))):
+                key = os.path.normcase(os.path.abspath(p))
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    with open(p, "rb") as fh:
+                        fh.read(4)
+                    found.append(p)
+                except PermissionError:
+                    locked.append(p)
+                except OSError:
+                    continue
+    return found, locked
+
