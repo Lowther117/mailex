@@ -221,6 +221,24 @@ def run(verbose: bool = True, extra_files: Optional[List[str]] = None) -> int:
     return 0 if not failed else 1
 
 
+def _check_sound(record):
+    """Half characters from a damaged or oddly written mailbox must not stop the index."""
+    import sqlite3
+    from .indexer import _sound
+    whole = _sound("pay \ud83d\ude00 rise")
+    stray = _sound("pay \ud83d rise")
+    c = sqlite3.connect(":memory:")
+    c.execute("CREATE TABLE t(x TEXT)")
+    try:
+        c.execute("INSERT INTO t VALUES (?)", (whole,))
+        c.execute("INSERT INTO t VALUES (?)", (stray,))
+        ok = whole == "pay \U0001f600 rise" and stray == "pay \ufffd rise" and _sound("plain") == "plain"
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        stray = str(exc)
+    record("half characters in a subject are repaired before they reach the index", ok, ascii(stray))
+
+
 def _check_reader(record):
     """The index reads attachments in a helper with a time limit: a stuck one is
     given up on and the next is still read."""
@@ -1148,6 +1166,7 @@ def _check_sources(record, tmp: str, mailbox_def):
            f"{r4.summary} | {r5.summary}")
     _check_ask(record, ix)
     _check_reader(record)
+    _check_sound(record)
     n_removed = ix.remove_source(pst_path)
     gone = ix.prune_missing()
     record("index remove / prune", n_removed == n_all and gone == [] and ix.stats()["sources"] == len(srcs_all),

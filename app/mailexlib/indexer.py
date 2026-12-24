@@ -183,6 +183,19 @@ def message_key(row) -> str:
     return "h:" + hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()[:20]
 
 
+def _sound(s):
+    """Text the database will take. Mail files sometimes hold half of a two-part
+    character (an emoji cut in two, or damaged text); SQLite refuses those. Halves
+    that belong together are joined, strays become the replacement mark."""
+    if not isinstance(s, str):
+        return s
+    try:
+        s.encode("utf-8")
+        return s
+    except UnicodeEncodeError:
+        return s.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
 def _ts(d: Optional[_dt.datetime]) -> Optional[float]:
     if d is None:
         return None
@@ -813,6 +826,8 @@ class Indexer:
                         f"{secs:.0f}s; it is indexed by name only")
                 res.notes.append(note)
                 watch.note(note)
+            rec = {k: _sound(v) for k, v in rec.items()}
+            key = _sound(key)
             res.attachments += rec["att_count"]
             with self._write_lock:
                 cur = c.execute(
