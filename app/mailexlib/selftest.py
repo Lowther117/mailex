@@ -221,6 +221,31 @@ def run(verbose: bool = True, extra_files: Optional[List[str]] = None) -> int:
     return 0 if not failed else 1
 
 
+def _check_reader(record):
+    """The index reads attachments in a helper with a time limit: a stuck one is
+    given up on and the next is still read."""
+    import io
+    import time
+    import zipfile
+    from . import extract
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("inside.txt", "quokka in an archive")
+    g = extract.Guard(limit=20.0)
+    try:
+        first = g.extract("a.zip", buf.getvalue())
+        t0 = time.time()
+        with g._lock:
+            state, _ = g._call(("sleep", 30), 1.0)
+        waited = time.time() - t0
+        after = g.extract("b.zip", buf.getvalue())
+        ok = "quokka" in first and "quokka" in after and (g.inline or (state == "slow" and waited < 10))
+        how = "read in this process (the helper would not start)" if g.inline else f"stuck job dropped after {waited:.1f}s"
+        record("attachment reader gives up on a stuck attachment and carries on", ok, how)
+    finally:
+        g.close()
+
+
 def _check_ask(record, ix):
     """Find by question, with a stand-in for the model: the plan, the index
     search, what is sent, the verdict, and the fall-backs when the model's
@@ -1122,6 +1147,7 @@ def _check_sources(record, tmp: str, mailbox_def):
     record("index cancel leaves a resumable partial", r4.cancelled and r4.added == 0 and r5.added == 1 and ix.is_current(rich_path),
            f"{r4.summary} | {r5.summary}")
     _check_ask(record, ix)
+    _check_reader(record)
     n_removed = ix.remove_source(pst_path)
     gone = ix.prune_missing()
     record("index remove / prune", n_removed == n_all and gone == [] and ix.stats()["sources"] == len(srcs_all),

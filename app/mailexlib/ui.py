@@ -17,7 +17,7 @@ from . import contacts as _contacts
 from . import aiassist, dnd, theme
 from .export import FORMATS, ExportOptions, ExportResult, Exporter, eml_bytes, human_size, local, sanitize
 from .filters import ATT_TYPE_LABELS, ATT_TYPES, RowFilter, parse_date_bound, parse_extensions
-from .indexer import Hit, Indexer, Resolver, default_db_path
+from .indexer import STALL_LOG, Hit, Indexer, Resolver, default_db_path
 from .message import Folder, Message, MessageRow, PSTFile
 from .paths import APP, VERSION, ai_path, default_save_dir, downloads_dir, load_settings, save_settings
 from .sources import FILE_TYPES, MailSource, find_sources, open_found, open_source, outlook_data_files
@@ -1748,6 +1748,8 @@ class App(ttk.Frame):
             if errors:
                 bits.append(f"{errors} could not be read fully")
             text = "Index " + ("stopped" if cancelled else "updated") + ": " + ", ".join(bits) + f" in {secs:.0f}s."
+            if errors:
+                text += f" Details in {os.path.join(os.path.dirname(ix.db_path), STALL_LOG)}"
             self.status_msg(text, "Warn.TLabel" if cancelled or errors else "Good.TLabel")
             if then_search and not cancelled:
                 self.index_var.set(True)

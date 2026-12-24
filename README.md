@@ -332,6 +332,11 @@ does for files on disk, with the same query syntax.
   is skipped outright; one that has changed only has its *new* messages read,
   and messages that have vanished are dropped. Tick *Index mailboxes
   automatically when they are opened* and the index keeps itself current.
+- **A stuck attachment does not stop the run.** Attachments are read in a
+  helper process with a 45 second limit each. One that takes longer is given
+  up on and indexed by name only, the status line counts it, and
+  `mailex-index-log.txt` beside the index names it. The same log records the
+  message being read, so if a run ever does stall it says where.
 - **Search index** in the filter row (Ctrl+Shift+F) switches the search box to
   the index. Results arrive as you type, the last word matching as a prefix,
   ranked by relevance with subject matches first. They list like any other

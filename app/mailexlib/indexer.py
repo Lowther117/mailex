@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime as _dt
 import functools
 import hashlib
+import faulthandler
 import os
 import re
 import sqlite3
@@ -252,8 +253,9 @@ def _body_text(m) -> str:
     return t[:MAX_BODY]
 
 
-def _attachment_text(m, depth: int = 0) -> Tuple[List[str], List[str], int]:
-    """(names, texts, count) for a message's attachments, embedded messages included."""
+def _attachment_text(m, depth: int = 0, reader=None) -> Tuple[List[str], List[str], int]:
+    """(names, texts, count) for a message's attachments, embedded messages included.
+    reader is an extract.Guard (reads with a time limit) or None (reads here)."""
     names: List[str] = []
     texts: List[str] = []
     count = 0
@@ -281,14 +283,14 @@ def _attachment_text(m, depth: int = 0) -> Tuple[List[str], List[str], int]:
                 if head:
                     names.append(head)
                 body = _body_text(sub)
-                sn, st, sc = _attachment_text(sub, depth + 1)
+                sn, st, sc = _attachment_text(sub, depth + 1, reader)
                 names.extend(sn)
                 count += sc
                 piece = "\n".join(p for p in ([f"• {fname or sub.subject or 'message'}", head, body] + st) if p)
             else:
                 data = a.data
                 mime = getattr(a, "mime_type", "") or ""
-                txt = extract.extract(fname, data, mime, depth=depth)
+                txt = (reader.extract if reader is not None else extract.extract)(fname, data, mime, depth=depth)
                 piece = f"• {fname}\n{txt}" if txt else ""
         except Exception:  # noqa: BLE001
             piece = ""
@@ -296,6 +298,69 @@ def _attachment_text(m, depth: int = 0) -> Tuple[List[str], List[str], int]:
             texts.append(piece)
             total += len(piece)
     return names, texts, count
+
+
+# ---------------------------------------------------------------------------
+# a record of where a run got stuck
+# ---------------------------------------------------------------------------
+STALL_LOG = "mailex-index-log.txt"
+STALL_AFTER = 60             # seconds on one message before the log says where
+
+
+class _StallLog:
+    """Beside the index: the message being read right now, any attachment given up
+    on, and - should one message take over a minute - where in the code the run
+    is. Written by faulthandler, which works even when Python itself is stuck."""
+
+    def __init__(self, folder: str):
+        self.path = os.path.join(folder or ".", STALL_LOG)
+        self.fh = None
+        try:
+            big = os.path.exists(self.path) and os.path.getsize(self.path) > 8 * 1024 * 1024
+            self.fh = open(self.path, "w" if big else "a", encoding="utf-8", errors="replace")
+            self.fh.write(f"{APP} index run started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+            self.fh.flush()
+        except OSError:
+            self.fh = None
+
+    def _line(self, text: str) -> None:
+        if self.fh is None:
+            return
+        try:
+            self.fh.write(text + "\n")
+            self.fh.flush()
+        except (OSError, ValueError):
+            pass
+
+    def now(self, i: int, total: int, row) -> None:
+        if self.fh is None:
+            return
+        try:
+            folder = row.folder.path_str
+        except Exception:  # noqa: BLE001
+            folder = ""
+        self._line(f"{time.strftime('%H:%M:%S')} reading {i:,} of {total:,}: [{folder}] "
+                   f"{(row.subject or '(no subject)')[:100]}")
+        try:
+            faulthandler.dump_traceback_later(STALL_AFTER, repeat=True, file=self.fh)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def note(self, text: str) -> None:
+        self._line("  " + text)
+
+    def close(self) -> None:
+        try:
+            faulthandler.cancel_dump_traceback_later()
+        except Exception:  # noqa: BLE001
+            pass
+        if self.fh is not None:
+            self._line(f"run ended {time.strftime('%H:%M:%S')}")
+            try:
+                self.fh.close()
+            except OSError:
+                pass
+            self.fh = None
 
 
 # ---------------------------------------------------------------------------
@@ -653,6 +718,15 @@ class Indexer:
     def index_source(self, source, progress: Optional[ProgressFn] = None,
                      cancel: Optional[threading.Event] = None, force: bool = False) -> IndexResult:
         """Bring one opened MailSource up to date in the index."""
+        reader = extract.Guard()
+        watch = _StallLog(os.path.dirname(self.db_path))
+        try:
+            return self._index_source(source, progress, cancel, force, reader, watch)
+        finally:
+            reader.close()
+            watch.close()
+
+    def _index_source(self, source, progress, cancel, force, reader, watch) -> IndexResult:
         t0 = time.time()
         path = os.path.abspath(source.path)
         label = source.name
@@ -727,11 +801,18 @@ class Indexer:
                 continue
             if progress and (i % 10 == 0 or i == total - 1):
                 progress(i + 1, total, f"{label}: {i + 1:,} / {total:,}  {row.subject[:60] if row.subject else ''}")
+            watch.now(i + 1, total, row)
             try:
-                rec = self._record(row)
+                rec = self._record(row, reader)
             except Exception as exc:  # noqa: BLE001
                 res.errors += 1
                 rec = self._record_from_row(row, note=f"could not read: {exc}")
+            for fname, secs in reader.take_slow():
+                res.errors += 1
+                note = (f"attachment '{fname}' on '{(row.subject or '(no subject)')[:80]}' was given up on after "
+                        f"{secs:.0f}s; it is indexed by name only")
+                res.notes.append(note)
+                watch.note(note)
             res.attachments += rec["att_count"]
             with self._write_lock:
                 cur = c.execute(
@@ -803,7 +884,7 @@ class Indexer:
             "message_class": row.message_class or "",
         }
 
-    def _record(self, row) -> dict:
+    def _record(self, row, reader=None) -> dict:
         m = row.open()
         subject = m.subject or row.subject or ""
         sender_name = (m.sender_name or "").strip()
@@ -811,7 +892,7 @@ class Indexer:
         sender = sender_name or sender_email or row.sender or ""
         recipients = _recipients_text(m) or row.to or ""
         body = _body_text(m)
-        names, texts, count = _attachment_text(m)
+        names, texts, count = _attachment_text(m, reader=reader)
         att_text = "\n\n".join(texts)[:MAX_ATT_TEXT]
         date = m.date or row.date
         try:

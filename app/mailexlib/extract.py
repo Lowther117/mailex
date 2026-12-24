@@ -14,6 +14,8 @@ import base64
 import html as _html
 import io
 import re
+import threading
+import time
 import zipfile
 import zlib
 from typing import Callable, Dict, Optional
@@ -439,6 +441,154 @@ def extract(filename: str, data: Optional[bytes], mime: str = "", depth: int = 0
     except Exception:  # noqa: BLE001 - a broken attachment is recorded by name only
         return ""
     return ""
+
+
+# ---------------------------------------------------------------------------
+# reading with a time limit
+# ---------------------------------------------------------------------------
+# One awkward PDF or archive can keep a reader busy for minutes, or for ever, and
+# Python cannot interrupt its own thread. So the index reads attachments in a
+# helper process: if one takes longer than the limit the helper is stopped and
+# replaced, the attachment is recorded by name only, and the run carries on.
+# If the helper cannot be started the reading happens in this process, as before.
+TIME_LIMIT = 45.0            # seconds for one attachment
+START_LIMIT = 60.0           # seconds for the helper to say it is ready
+INLINE_KINDS = ("text", "image", "other")   # nothing to go wrong, or nothing to read
+
+
+def _helper_main(conn) -> None:
+    try:
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        conn.send(("ready", ""))
+        while True:
+            job = conn.recv()
+            if job is None:
+                return
+            op = job[0]
+            if op == "sleep":          # the self-test's stand-in for a stuck attachment
+                time.sleep(job[1])
+                conn.send(("ok", ""))
+                continue
+            _op, filename, data, mime, depth = job
+            try:
+                conn.send(("ok", extract(filename, data, mime, depth)[:MAX_TEXT * 2]))
+            except Exception:  # noqa: BLE001
+                conn.send(("ok", ""))
+    except (EOFError, OSError, KeyboardInterrupt):
+        return
+
+
+class Guard:
+    """Attachment reader with a time limit. Not for use from two threads at once
+    without the lock it carries, which it takes itself."""
+
+    def __init__(self, limit: float = TIME_LIMIT):
+        self.limit = limit
+        self.slow: list = []          # (filename, seconds) of attachments given up on
+        self.inline = False           # the helper could not be started: read in this process
+        self._proc = None
+        self._conn = None
+        self._lock = threading.Lock()
+        self._failed_starts = 0
+
+    # -- the helper ---------------------------------------------------------
+    def _start(self) -> bool:
+        if self.inline:
+            return False
+        try:
+            import multiprocessing
+            ctx = multiprocessing.get_context("spawn")
+            parent, child = ctx.Pipe()
+            proc = ctx.Process(target=_helper_main, args=(child,), daemon=True, name="mailex-reader")
+            proc.start()
+            child.close()
+            if parent.poll(START_LIMIT) and parent.recv()[0] == "ready":
+                self._proc, self._conn = proc, parent
+                self._failed_starts = 0
+                return True
+            self._kill(proc, parent)
+        except Exception:  # noqa: BLE001
+            pass
+        self._failed_starts += 1
+        if self._failed_starts >= 2:
+            self.inline = True
+        return False
+
+    @staticmethod
+    def _kill(proc, conn) -> None:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if proc is not None and proc.is_alive():
+                proc.kill()
+            if proc is not None:
+                proc.join(5)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _stop(self) -> None:
+        proc, conn = self._proc, self._conn
+        self._proc = self._conn = None
+        self._kill(proc, conn)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.send(None)
+                except Exception:  # noqa: BLE001
+                    pass
+                if self._proc is not None:
+                    try:
+                        self._proc.join(2)
+                    except Exception:  # noqa: BLE001
+                        pass
+            self._stop()
+
+    def _call(self, job, limit: float):
+        """('ok', text) | ('slow', '') | ('down', '') for one job sent to the helper."""
+        for _attempt in (1, 2):
+            if self._conn is None and not self._start():
+                return "down", ""
+            try:
+                self._conn.send(job)
+                if not self._conn.poll(limit):
+                    self._stop()
+                    return "slow", ""
+                state, text = self._conn.recv()
+                return state, text
+            except (EOFError, OSError, ValueError):
+                self._stop()          # the helper died: once more with a new one
+        return "down", ""
+
+    # -- reading ------------------------------------------------------------
+    def extract(self, filename: str, data: Optional[bytes], mime: str = "", depth: int = 0) -> str:
+        if not data or len(data) > MAX_BYTES:
+            return ""
+        if self.inline or kind_of(filename, data, mime or "") in INLINE_KINDS:
+            return extract(filename, data, mime, depth)
+        with self._lock:
+            t0 = time.time()
+            state, text = self._call(("read", filename, data, mime, depth), self.limit)
+            if state == "ok":
+                return text
+            if state == "slow":
+                self.slow.append((filename or "attachment", time.time() - t0))
+                return ""
+            if self.inline:
+                return extract(filename, data, mime, depth)
+            return ""          # the helper died twice on this one: by name only
+
+    def take_slow(self) -> list:
+        out, self.slow = self.slow, []
+        return out
 
 
 def pdf_engine() -> str:
