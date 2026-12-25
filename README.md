@@ -536,6 +536,7 @@ attachment in them opens and exports.
 | `mailexlib/askmail.py` | Find by question: the question as search words, the index search, the excerpts, the verdict |
 | `mailexlib/askwin.py` | The Find by question window |
 | `mailexlib/theme.py` | Shared house theme - Phosphor purple, Dark and Light (identical across all of my apps) |
+| `mailexlib/scrolling.py` | Two-finger trackpad and mouse-wheel scrolling for whatever is under the pointer (shared with my other apps) |
 | `mailexlib/paths.py` | App folder, settings, default save folder |
 | `mailexlib/synth.py` | Test-only PST and compound-file writers |
 | `mailexlib/selftest.py` | The self-test |

@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import contacts as _contacts
-from . import aiassist, dnd, theme
+from . import aiassist, dnd, scrolling, theme
 from .export import FORMATS, ExportOptions, ExportResult, Exporter, eml_bytes, human_size, local, sanitize
 from .filters import ATT_TYPE_LABELS, ATT_TYPES, RowFilter, parse_date_bound, parse_extensions
 from .indexer import STALL_LOG, Hit, Indexer, Resolver, default_db_path
@@ -148,7 +148,6 @@ class App(ttk.Frame):
         self._list_token = 0
         self._preview_token = 0
         self._sort = ("date", True)
-        self._wheel_rem = ("", 0.0)
         self._inspector = None
         self._next_fid = 0
         self._show_token = 0
@@ -173,7 +172,7 @@ class App(ttk.Frame):
         self.pack(fill="both", expand=True)
         self._build_menu()
         self._build()
-        self._bind_wheel()
+        scrolling.install(root)     # two fingers / wheel scroll whatever is under the pointer
         self._recolour()
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(80, self._pump)
@@ -535,60 +534,6 @@ class App(ttk.Frame):
         self.c = theme.apply(self.root, self.theme_name)
         self.theme_btn.configure(text=theme.short_label(theme.next_theme(self.theme_name)))
         self._recolour()
-
-    # -------------------------------------------------------- mouse wheel
-    _SCROLLABLE = ("Text", "Treeview", "Listbox", "Canvas")
-    _WHEEL_SEQS = ("<MouseWheel>", "<Shift-MouseWheel>", "<Button-4>", "<Button-5>",
-                   "<Shift-Button-4>", "<Shift-Button-5>")
-
-    def _bind_wheel(self):
-        for cls in self._SCROLLABLE:
-            for seq in self._WHEEL_SEQS:
-                self.root.bind_class(cls, seq, self._on_wheel)
-        for seq in self._WHEEL_SEQS:
-            self.root.bind_all(seq, self._on_wheel, add="+")
-
-    def _on_wheel(self, event):
-        tkc = self.root.tk
-        num = getattr(event, "num", 0)
-        if isinstance(num, str):
-            num = 0
-        if num == 4:
-            notches = -1.0
-        elif num == 5:
-            notches = 1.0
-        else:
-            delta = getattr(event, "delta", 0) or 0
-            if not delta:
-                return None
-            # Tk 8.6 on macOS reports small units; Tk 9 (and Windows/X11) multiples of 120
-            notches = -float(delta) if (sys.platform == "darwin" and abs(delta) < 120) else -delta / 120.0
-        horizontal = bool(getattr(event, "state", 0) & 0x0001)
-        try:
-            path = str(tkc.call("winfo", "containing", event.x_root, event.y_root))
-        except tk.TclError:
-            path = ""
-        if not path:
-            path = str(getattr(event.widget, "_w", event.widget))
-        try:
-            while path and str(tkc.call("winfo", "class", path)) not in self._SCROLLABLE:
-                path = str(tkc.call("winfo", "parent", path))
-        except tk.TclError:
-            return None
-        if not path:
-            return None
-        per_notch = 1.0 if sys.platform == "darwin" else 3.0
-        want = notches * per_notch
-        if self._wheel_rem[0] == path:
-            want += self._wheel_rem[1]
-        steps = int(want)
-        self._wheel_rem = (path, want - steps)
-        if steps:
-            try:
-                tkc.call(path, "xview" if horizontal else "yview", "scroll", steps, "units")
-            except tk.TclError:
-                pass
-        return "break"
 
     # ------------------------------------------------------ background
     def _run_bg(self, fn, done, label: str = ""):
