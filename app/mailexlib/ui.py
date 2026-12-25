@@ -1464,9 +1464,84 @@ class App(ttk.Frame):
                 return
             from . import askwin
             self._find_win = askwin.FindWindow(self.root, APP, ai_path(), self.c, ix, self.show_found, ui_font=self.ui,
-                                               stale=stale, on_index=self.index_now)
+                                               stale=stale, on_index=self.index_now,
+                                               on_save=self.save_found_attachments, on_export=self.export_found)
 
         self._run_bg(work, done)
+
+    def _over_find(self):
+        w = self._find_win
+        return w.win if (w is not None and not w.closed) else self.root
+
+    def _rows_of_found(self, hits: List[Hit], then):
+        """Open the messages behind these index hits, off the UI thread, and
+        hand the rows to then(rows)."""
+        resolver = self._resolver
+        resolver.opened.update({os.path.abspath(f.path): f for f in self.files})
+
+        def work():
+            return resolver.rows_for(hits)
+
+        def done(res):
+            if isinstance(res, BaseException):
+                messagebox.showerror(APP, f"Could not open the messages:\n{res}")
+                return
+            rows = [r for _h, r in res]
+            if not rows:
+                messagebox.showinfo(APP, "Those messages could not be opened from their mailbox files. "
+                                         "Index the mailbox again.")
+                return
+            then(rows)
+
+        self._run_bg(work, done, "Opening the found messages…")
+
+    def save_found_attachments(self, hits: List[Hit], types: Optional[List[str]] = None, question: str = ""):
+        """Find by question: save the attachments of these messages into a folder the user picks."""
+        if not hits or self._busy_with_export():
+            return
+        types = [t for t in (types or []) if t]
+        with_att = [h for h in hits if h.att_count]
+        if not with_att:
+            messagebox.showinfo(APP, "None of those messages has an attachment.", parent=self._over_find())
+            return
+        kind = ("/".join(t.upper() for t in types) + " ") if types else ""
+        n = len(with_att)
+        d = filedialog.askdirectory(title=f"Save the {kind}attachments of {n:,} message{'s' if n != 1 else ''} into",
+                                    initialdir=default_save_dir(self.settings), parent=self._over_find())
+        if not d:
+            return
+        out = os.path.join(d, "Mailex attachments " + time.strftime("%Y-%m-%d %H%M%S"))
+
+        def go(rows):
+            try:
+                os.makedirs(out, exist_ok=True)
+            except OSError as exc:
+                messagebox.showerror(APP, f"That folder cannot be created:\n{exc}")
+                return
+            keep = {k: self.settings.get(k) for k in ("last_format", "save_dir_export")}
+            self.run_export(rows, ExportOptions(fmt="attachments", out_dir=out, mirror_folders=False,
+                                                attachments_subfolder=False, contacts_vcard=False,
+                                                attachment_extensions=set(types) or None, skip_inline_images=True))
+            for k, v in keep.items():       # this was not the export window: leave its remembered choices alone
+                if v is None:
+                    self.settings.pop(k, None)
+                else:
+                    self.settings[k] = v
+            self._save_settings()
+
+        self._rows_of_found(with_att, go)
+
+    def export_found(self, hits: List[Hit], question: str = ""):
+        """Find by question: hand these messages to the ordinary export window."""
+        if not hits or self._busy_with_export():
+            return
+
+        def go(rows):
+            n = len(rows)
+            ExportDialog(self, rows, f"{n:,} message{'s' if n != 1 else ''} found by question",
+                         self.settings.get("last_format", "eml"))
+
+        self._rows_of_found(hits, go)
 
     def show_found(self, hits: List[Hit], first: Optional[Hit] = None, question: str = ""):
         """List these index hits in the main window (opening their mailboxes

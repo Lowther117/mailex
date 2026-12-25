@@ -258,6 +258,24 @@ takes a description in ordinary words - *the email giving me a pay rise*,
 *the one from Sam about the office move last spring* - and looks for it in
 everything that has been indexed, not just the folder on screen.
 
+It also acts on what it finds:
+
+- *extract all the PDF attachments from any email mentioning payslips* lists
+  every such message, and **Save PDF attachments…** puts the files into a
+  folder you pick.
+- *all emails from sam@example.org last year* lists them, ready for
+  **Export messages…** (the ordinary export window) or **Open in the main
+  window**.
+- *summarise the thread about the office move* finds it and summarises the
+  conversation. **Summarise** does the same for whatever is selected: one
+  message means its whole conversation, several means those messages.
+
+For an "all / any / every" request only the request itself goes to the model;
+the list comes straight from the index and none of the messages is sent. The
+buttons act on everything listed, or on the rows you select when you select
+two or more. A summary is the one case where message text is sent at length:
+up to 12 messages of the conversation, each cut to at most 2,500 characters.
+
 A mailbox is far too big to hand to a model, and there is no need to. It
 works in three steps, and only the first and last involve the model:
 

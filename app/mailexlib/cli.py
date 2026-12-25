@@ -477,7 +477,8 @@ def cmd_ask(argv: List[str]) -> int:
         for note in out.notes:
             print(note)
         shown = out.picks or out.items[:10]
-        print(f"{len(out.picks)} picked by the model" if out.picks else "Nothing picked; the best keyword matches are:")
+        print((f"{len(out.picks)} listed" if out.every else f"{len(out.picks)} picked by the model") if out.picks
+              else "Nothing picked; the best keyword matches are:")
         for f in shown:
             h = f.hit
             print(f"  {askmail.when(h.ts)}  {(h.sender or h.sender_email)[:28]:28}  {h.subject[:60]}")

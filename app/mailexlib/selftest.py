@@ -239,6 +239,46 @@ def _check_sound(record):
     record("half characters in a subject are repaired before they reach the index", ok, ascii(stray))
 
 
+def _check_assist(record, ix):
+    """Requests that do something: every match listed without the model seeing
+    any of them, the wording checked against the model's reading, a summary."""
+    import json as _json
+    from . import aiassist, askmail
+    sent = []
+
+    def ask(cfg, system, context, turns, on_text=None, cancel=None):
+        sent.append(context)
+        if not context:
+            return {"text": _json.dumps({"terms": ["zebra"], "every": True, "must": ["zebra", "pdf"], "save": "attachments",
+                                         "types": ["docx"]}), "model": "stand-in", "note": "", "usage": None}
+        return {"text": "It is about a zebra.", "model": "stand-in", "note": "", "usage": None}
+
+    cfg = dict(aiassist.DEFAULTS, ai_enabled=True, ai_provider="claude", ai_model="claude-haiku-5-5")
+    finder = askmail.Finder(cfg, ix, ask=ask)
+    out = finder.find("extract all the docx attachments from any email mentioning zebra")
+    names = [f.hit.att_names.lower() for f in out.items]
+    ok = bool(out.every and out.plan.save == "attachments" and out.plan.types == ["docx"] and out.plan.must == ["zebra"]
+              and out.items and all(".docx" in n for n in names) and len(sent) == 1)
+    record("assistant: every match listed from the index, only the request sent", ok,
+           f"{out.plan.describe()} -> {len(out.items)} listed; {len(sent)} request")
+    p = askmail.parse_plan("no idea", "extract all the pdf attachments from any email mentioning payslips")
+    q = askmail.parse_plan('{"terms": ["pay rise", "salary"], "every": true, "must": ["pay"], "save": "attachments"}',
+                           "can you find the email giving me a pay rise")
+    r = askmail.parse_plan('{"terms": ["x"], "every": true, "must": [], "save": "messages"}',
+                           "export all emails from sam@example.org")
+    ok = bool(p.every and p.save == "attachments" and p.types == ["pdf"] and p.must == ["payslips"] and p.has_att
+              and not q.every and not q.save and not q.must
+              and r.every and r.save == "messages" and r.sender == "sam@example.org" and not r.must
+              and askmail.every_query(r) is not None)
+    record("assistant: the wording of a request overrules the model's reading of it", ok,
+           f"{p.describe()} | {r.describe()}")
+    sent.clear()
+    if out.items:
+        out = finder.summarise([out.items[0].hit], True)
+    ok = bool(out.summary == "It is about a zebra." and len(sent) == 1 and "attachments galore" in sent[0].lower() and len(sent[0]) < 40000)
+    record("assistant: summary of a conversation", ok, f"{out.summary_of}; sent {len(sent[0]) if sent else 0} chars")
+
+
 def _check_reader(record):
     """The index reads attachments in a helper with a time limit: a stuck one is
     given up on and the next is still read."""
@@ -1167,6 +1207,7 @@ def _check_sources(record, tmp: str, mailbox_def):
     _check_ask(record, ix)
     _check_reader(record)
     _check_sound(record)
+    _check_assist(record, ix)
     n_removed = ix.remove_source(pst_path)
     gone = ix.prune_missing()
     record("index remove / prune", n_removed == n_all and gone == [] and ix.stats()["sources"] == len(srcs_all),

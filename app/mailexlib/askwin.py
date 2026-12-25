@@ -15,7 +15,8 @@ from typing import Callable, List, Optional
 from . import aiassist, askmail
 from .indexer import Hit, human_size
 
-EXAMPLES = "For example: the email giving me a pay rise  /  the one from Sam about the office move last spring"
+EXAMPLES = ("For example: the email giving me a pay rise  /  extract all the PDF attachments from any email mentioning "
+            "payslips  /  all emails from sam@example.org last year  /  summarise the thread about the office move")
 
 
 class FindWindow:
@@ -25,11 +26,14 @@ class FindWindow:
 
     def __init__(self, parent, app_name: str, ai_path: str, palette: dict, ix, on_open: Callable,
                  ui_font: Optional[str] = None, stale: Optional[List[str]] = None, on_index: Optional[Callable] = None,
-                 ask: Optional[Callable] = None):
+                 ask: Optional[Callable] = None, on_save: Optional[Callable] = None,
+                 on_export: Optional[Callable] = None):
         import tkinter as tk
         from tkinter import ttk
         self.tk, self.ttk = tk, ttk
         self.app_name, self.c, self.ix, self.on_open = app_name, palette, ix, on_open
+        self.on_save, self.on_export = on_save, on_export     # (hits, types, question) and (hits, question)
+        self._skip_select = False
         self.cfg = aiassist.load(ai_path)
         self.finder = askmail.Finder(self.cfg, ix, ask=ask)
         self.out: Optional[askmail.Outcome] = None
@@ -40,8 +44,8 @@ class FindWindow:
         self.cancel = threading.Event()
         self.inbox: "queue.Queue" = queue.Queue()
 
-        win = self.win = aiassist._toplevel(parent, f"{app_name} - find by question", "980x720", palette)
-        win.minsize(720, 520)
+        win = self.win = aiassist._toplevel(parent, f"{app_name} - find by question", "1120x720", palette)
+        win.minsize(1000, 520)
         top = ttk.Frame(win, padding=(14, 12, 14, 4))
         top.pack(fill="x")
         where, leaves = aiassist.destination(self.cfg)
@@ -65,7 +69,8 @@ class FindWindow:
 
         ask_row = ttk.Frame(win, padding=(14, 8, 14, 0))
         ask_row.pack(fill="x")
-        ttk.Label(ask_row, text="Describe the message", style="Field.TLabel").pack(anchor="w")
+        ttk.Label(ask_row, text="Describe a message to find, or say what to do with the ones that match",
+                  style="Field.TLabel").pack(anchor="w")
         line = ttk.Frame(ask_row)
         line.pack(fill="x", pady=(2, 0))
         self.q_var = tk.StringVar()
@@ -79,10 +84,12 @@ class FindWindow:
         self.plan_lbl = ttk.Label(ask_row, text=EXAMPLES, style="Dim.TLabel", wraplength=940, justify="left")
         self.plan_lbl.pack(anchor="w", pady=(4, 0))
 
-        foot = ttk.Frame(win, padding=(14, 6, 14, 12))
+        foot = ttk.Frame(win, padding=(14, 4, 14, 12))
         foot.pack(side="bottom", fill="x")
-        self.status = ttk.Label(foot, text="Nothing has been sent.", style="Dim.TLabel", wraplength=470, justify="left")
-        self.status.pack(side="left", fill="x", expand=True)
+        says = ttk.Frame(win, padding=(14, 6, 14, 0))
+        says.pack(side="bottom", fill="x")
+        self.status = ttk.Label(says, text="Nothing has been sent.", style="Dim.TLabel", wraplength=1060, justify="left")
+        self.status.pack(anchor="w")
         ttk.Button(foot, text="Close", command=self.close).pack(side="right")
         self.btn_sent = ttk.Button(foot, text="What was sent", command=self.toggle_sent)
         self.btn_sent.pack(side="right", padx=(0, 6))
@@ -90,6 +97,12 @@ class FindWindow:
         self.btn_more.pack(side="right", padx=(0, 6))
         self.btn_open = ttk.Button(foot, text="Open in the main window", command=self.open_selected)
         self.btn_open.pack(side="right", padx=(0, 6))
+        self.btn_sum = ttk.Button(foot, text="Summarise", command=self.summarise)
+        self.btn_sum.pack(side="right", padx=(0, 6))
+        self.btn_export = ttk.Button(foot, text="Export messages…", command=self.export_messages)
+        self.btn_export.pack(side="right", padx=(0, 6))
+        self.btn_save = ttk.Button(foot, text="Save attachments…", command=self.save_attachments)
+        self.btn_save.pack(side="right", padx=(0, 6))
 
         pane = ttk.Panedwindow(win, orient="vertical")
         pane.pack(fill="both", expand=True, padx=14, pady=(8, 0))
@@ -107,6 +120,8 @@ class FindWindow:
         self.list.tag_configure("pick", foreground=palette.get("accent", "#5050c0"))
         self.list.bind("<<TreeviewSelect>>", self._on_select)
         self.list.bind("<Double-1>", lambda _e: self.open_selected())
+        for ev in ("<Button-1>", "<Key>"):
+            self.list.bind(ev, lambda _e: setattr(self, "_skip_select", False), add="+")
         pane.add(upper, weight=2)
         lower = ttk.Frame(pane)
         self.view = tk.Text(lower, wrap="word", relief="flat", padx=12, pady=10, state="disabled", height=10)
@@ -142,6 +157,12 @@ class FindWindow:
         self.btn_more.configure(state="normal" if (idle and more) else "disabled",
                                 text=f"Look further ({more:,} more)" if more else "Look further")
         self.btn_open.configure(state="normal" if (self.items and not self.busy) else "disabled")
+        act = "normal" if (self.items and not self.busy) else "disabled"
+        types = self.out.plan.types if self.out else []
+        kind = ("/".join(t.upper() for t in types[:2]) + " ") if types else ""
+        self.btn_save.configure(state=act if self.on_save else "disabled", text=f"Save {kind}attachments…")
+        self.btn_export.configure(state=act if self.on_export else "disabled")
+        self.btn_sum.configure(state=act if self.ready else "disabled")
         self.btn_sent.configure(state="normal" if (self.out and self.out.sent and not self.busy) else "disabled",
                                 text="Back to the message" if self.showing_sent else "What was sent")
 
@@ -206,6 +227,7 @@ class FindWindow:
 
     def _render(self, out: askmail.Outcome):
         self.out = out
+        self._skip_select = False
         self.list.delete(*self.list.get_children(""))
         self.items.clear()
         if out.plan.terms:
@@ -216,12 +238,15 @@ class FindWindow:
             iid = f"r{i}"
             self.list.insert("", "end", iid=iid, tags=("pick",) if f.picked else (), values=(
                 "yes" if f.picked else "", askmail.when(h.ts), h.sender or h.sender_email, h.subject or "(no subject)",
-                f.why if f.picked else f.text[:200]))
+                self._why(out, f)))
             self.items[iid] = f
             first = first or iid
         picks = len(out.picks)
         seen = sum(1 for f in out.items if f.shown)
-        if picks:
+        if out.every:
+            n = len(out.items)
+            head = f"{n:,} message{'s' if n != 1 else ''} listed." if n else "Nothing found."
+        elif picks:
             head = f"{picks} message{'s' if picks != 1 else ''} picked out of {seen} the model was shown."
         elif out.items:
             head = f"Nothing picked out of the {seen} the model was shown."
@@ -230,15 +255,72 @@ class FindWindow:
         bits = [head] + out.notes + [out.spent()]
         self.status.configure(text=" ".join(b for b in bits if b),
                               style="Good.TLabel" if picks else "Warn.TLabel")
-        if first:
+        if out.summary:
+            self._show_text([("Summary of " + out.summary_of + "\n", "h"), (out.summary + "\n", "")])
+            if first and not out.every:
+                self._skip_select = True          # keep the summary on screen when the row is selected
+                self.list.selection_set(first)
+                self.list.see(first)
+        elif first and not out.every:
             self.list.selection_set(first)
             self.list.see(first)
+        elif first:
+            self._show_text([(head + "\n", "h"), ("Select a message to read it. The buttons below act on every message "
+                                                  "listed, or on the ones you select when you select two or more.\n", "")])
         else:
             self._show_text([(" ".join(out.notes) + "\n", "")])
         self._buttons()
 
+    def _why(self, out: askmail.Outcome, f) -> str:
+        if f.picked and f.why:
+            return f.why
+        if out.every and out.plan.save == "attachments":
+            return f.hit.att_names
+        return f.text[:200] or f.hit.att_names
+
+    def _chosen(self) -> list:
+        """The messages a button acts on: the selected rows. When every match
+        is listed that means all of them unless two or more are selected;
+        otherwise, with nothing selected, the model's picks."""
+        chosen = [self.items[i] for i in self.list.selection() if i in self.items]
+        if self.out is not None and self.out.every and len(chosen) < 2:
+            chosen = list(self.items.values())
+        elif not chosen:
+            chosen = [f for f in self.items.values() if f.picked]
+        return chosen
+
+    def save_attachments(self):
+        if self.busy or not self.items or not self.on_save:
+            return
+        chosen = self._chosen()
+        if chosen:
+            self.on_save([f.hit for f in chosen], list(self.out.plan.types) if self.out else [],
+                         self.out.question if self.out else "")
+
+    def export_messages(self):
+        if self.busy or not self.items or not self.on_export:
+            return
+        chosen = self._chosen()
+        if chosen:
+            self.on_export([f.hit for f in chosen], self.out.question if self.out else "")
+
+    def summarise(self):
+        """One selected message: the conversation it belongs to. Several: those messages."""
+        if self.busy or not self.items or not self.ready:
+            return
+        sel = [self.items[i] for i in self.list.selection() if i in self.items]
+        if not sel and not (self.out and self.out.every):
+            sel = [f for f in self.items.values() if f.picked][:1]
+        if not sel:
+            self.status.configure(text="Select the message, or the messages, to summarise first.", style="Warn.TLabel")
+            return
+        hits = [f.hit for f in sel]
+        self._run(lambda stage, cancel: self.finder.summarise(hits, len(hits) == 1, stage=stage, cancel=cancel))
+
     def _on_select(self, _e=None):
         if self.busy:
+            return
+        if self._skip_select:             # a summary is on screen: it stays until the list is clicked
             return
         sel = self.list.selection()
         if len(sel) != 1 or sel[0] not in self.items:
@@ -300,6 +382,8 @@ class FindWindow:
             for title, text in self.out.sent:
                 pieces += [(title.upper() + "\n", "h"), (text + "\n\n", "")]
             self._show_text(pieces)
+        elif self._skip_select and self.out.summary:
+            self._show_text([("Summary of " + self.out.summary_of + "\n", "h"), (self.out.summary + "\n", "")])
         else:
             self._show_text([])
             self._on_select()

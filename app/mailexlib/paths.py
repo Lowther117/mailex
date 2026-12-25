@@ -6,7 +6,7 @@ import os
 import sys
 
 APP = "Mailex"
-VERSION = "2.3.2"
+VERSION = "2.4.0"
 SETTINGS_NAME = "mailex-settings.json"
 AI_NAME = "mailex-ai.json"
 
